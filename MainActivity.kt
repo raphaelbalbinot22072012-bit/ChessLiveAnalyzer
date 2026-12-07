@@ -1,174 +1,406 @@
-package com.example.chessanalyzer
+
+package com.vex.chessliveanalyzer
 
 import android.app.Activity
 import android.os.Bundle
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Color
 import android.view.View
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.SeekBar
-import android.widget.TextView
+import android.widget.*
 import kotlin.concurrent.thread
 
-private const val START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+private const val START_FEN =
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 class MainActivity : Activity() {
+
     private lateinit var fen: EditText
-    private lateinit var status: TextView
+    private lateinit var output: TextView
     private lateinit var board: ChessBoard
-    private lateinit var analyze: Button
     private lateinit var depth: SeekBar
+    private lateinit var runButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 16, 16, 16) }
-        root.addView(TextView(this).apply { text = "CHESS POSITION ANALYZER"; textSize = 20f })
-        root.addView(TextView(this).apply { text = "Paste a FEN position" })
-        fen = EditText(this).apply { setText(START_FEN); textSize = 12f; minLines = 2 }
-        root.addView(fen)
-        val depthLabel = TextView(this).apply { text = "Search depth: 14" }
-        root.addView(depthLabel)
-        depth = SeekBar(this).apply {
-            max = 18; progress = 10
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { depthLabel.text = "Search depth: ${progress + 4}" }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 16, 16, 16)
         }
-        root.addView(depth)
-        analyze = Button(this).apply { text = "ANALYZE POSITION"; setOnClickListener { analyzePosition() } }
-        root.addView(analyze)
+
+        layout.addView(TextView(this).apply {
+            text = "CHESS POSITION ANALYZER"
+            textSize = 21f
+        })
+
+        layout.addView(TextView(this).apply {
+            text = "FEN position"
+        })
+
+        fen = EditText(this).apply {
+            setText(START_FEN)
+            textSize = 12f
+            minLines = 2
+        }
+        layout.addView(fen)
+
+        val depthText = TextView(this).apply {
+            text = "Depth: 14"
+        }
+        layout.addView(depthText)
+
+        depth = SeekBar(this).apply {
+            max = 18
+            progress = 10
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        seekBar: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        depthText.text = "Depth: ${progress + 4}"
+                    }
+
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                }
+            )
+        }
+        layout.addView(depth)
+
+        runButton = Button(this).apply {
+            text = "ANALYZE POSITION"
+            setOnClickListener { analyze() }
+        }
+        layout.addView(runButton)
+
         board = ChessBoard(this)
-        root.addView(board, LinearLayout.LayoutParams(-1, 0, 1f))
-        status = TextView(this).apply { text = "Ready"; textSize = 15f }
-        root.addView(status)
-        setContentView(root)
-        board.fen = START_FEN
+        layout.addView(
+            board,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        output = TextView(this).apply {
+            text = "Ready to analyze."
+            textSize = 15f
+        }
+        layout.addView(output)
+
+        setContentView(layout)
     }
 
-    private fun analyzePosition() {
+    private fun analyze() {
         val position = fen.text.toString().trim()
-        if (position.split(Regex("\\s+")).size < 4) { status.text = "Invalid FEN"; return }
-        analyze.isEnabled = false
-        status.text = "Analyzing with Stockfish…"
-        board.fen = position
+
+        if (position.split(Regex("\\s+")).size < 4) {
+            output.text = "Invalid FEN position."
+            return
+        }
+
+        runButton.isEnabled = false
+        output.text = "Analyzing position..."
+
+        board.position = position
+        board.best = null
+
         thread {
             try {
                 val engine = Stockfish(this)
-                val result = engine.analyze(position, depth.progress + 4)
-                engine.close()
+                val result = engine.go(position, depth.progress + 4)
+                engine.stop()
+
                 runOnUiThread {
-                    board.bestMove = result.first
-                    status.text = "Best move: ${result.first ?: "none"}\n${result.second}"
-                    analyze.isEnabled = true
+                    board.best = result.first
+                    output.text =
+                        "Best move: ${result.first ?: "None"}\n${result.second}"
+                    runButton.isEnabled = true
                 }
+
             } catch (e: Exception) {
-                runOnUiThread { status.text = "Engine error: ${e.message}"; analyze.isEnabled = true }
+                runOnUiThread {
+                    output.text = "Engine error: ${e.message}"
+                    runButton.isEnabled = true
+                }
             }
         }
     }
 }
 
 private class Stockfish(private val activity: Activity) {
+
     private val process: Process
     private val writer: java.io.BufferedWriter
     private val reader: java.io.BufferedReader
 
     init {
-        val binary = java.io.File(activity.filesDir, "stockfish")
-        if (!binary.exists()) activity.assets.open("stockfish").use { input -> binary.outputStream().use { input.copyTo(it) } }
-        binary.setExecutable(true, true)
-        process = ProcessBuilder(binary.absolutePath).directory(activity.filesDir).redirectErrorStream(true).start()
+        val file = java.io.File(activity.filesDir, "stockfish")
+
+        if (!file.exists()) {
+            activity.assets.open("stockfish").use { input ->
+                file.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+        }
+
+        file.setExecutable(true, true)
+
+        process = ProcessBuilder(file.absolutePath)
+            .directory(activity.filesDir)
+            .redirectErrorStream(true)
+            .start()
+
         writer = process.outputStream.bufferedWriter()
         reader = process.inputStream.bufferedReader()
     }
 
-    private fun send(command: String) { writer.write(command); writer.newLine(); writer.flush() }
-    private fun waitFor(token: String) {
-        val deadline = System.currentTimeMillis() + 10000
+    private fun send(command: String) {
+        writer.write(command)
+        writer.newLine()
+        writer.flush()
+    }
+
+    private fun until(token: String) {
+        val deadline = System.currentTimeMillis() + 15000
+
         while (System.currentTimeMillis() < deadline) {
-            val line = reader.readLine() ?: error("Stockfish exited")
+            val line = reader.readLine()
+                ?: error("Stockfish process exited.")
+
             if (line.contains(token)) return
         }
-        error("Timed out waiting for $token")
+
+        error("Timeout waiting for $token")
     }
 
-    fun analyze(position: String, depth: Int): Pair<String?, String> {
-        send("uci"); waitFor("uciok")
-        send("isready"); waitFor("readyok")
+    fun go(fen: String, depth: Int): Pair<String?, String> {
+        send("uci")
+        until("uciok")
+
+        send("isready")
+        until("readyok")
+
         send("setoption name Threads value 2")
         send("setoption name Hash value 96")
-        send("position fen $position")
+
+        send("position fen $fen")
         send("go depth $depth")
+
         var best: String? = null
-        var detail = ""
+        var details = ""
+
         val deadline = System.currentTimeMillis() + 90000
+
         while (System.currentTimeMillis() < deadline) {
             val line = reader.readLine() ?: break
+
             if (line.startsWith("info ")) {
-                val score = Regex("score (cp|mate) (-?\\d+)").find(line)
-                val pv = Regex("\\bpv (.+)$").find(line)?.groupValues?.get(1)
-                val d = Regex("\\bdepth (\\d+)").find(line)?.groupValues?.get(1)
+                val score = Regex("""score (cp|mate) (-?\d+)""")
+                    .find(line)
+
+                val pv = Regex("""\bpv (.+)$""")
+                    .find(line)?.groupValues?.get(1)
+
+                val currentDepth = Regex("""\bdepth (\d+)""")
+                    .find(line)?.groupValues?.get(1)
+
                 if (score != null) {
-                    val n = score.groupValues[2].toInt()
-                    val value = if (score.groupValues[1] == "mate") "mate $n" else String.format(java.util.Locale.US, "%+.2f", n / 100.0)
-                    detail = "Evaluation: $value\nDepth: ${d ?: "?"}\nLine: ${pv ?: ""}"
+                    val value = score.groupValues[2].toInt()
+
+                    val evaluation =
+                        if (score.groupValues[1] == "mate") {
+                            "Mate in $value"
+                        } else {
+                            String.format("%+.2f", value / 100.0)
+                        }
+
+                    details = """
+                        Evaluation: $evaluation
+                        Depth: ${currentDepth ?: "?"}
+                        Principal variation: ${pv ?: ""}
+                    """.trimIndent()
                 }
             }
-            if (line.startsWith("bestmove ")) { best = line.split(Regex("\\s+"))[1].takeIf { it != "(none)" }; break }
+
+            if (line.startsWith("bestmove ")) {
+                best = line.split(" ").getOrNull(1)
+                    ?.takeIf { it != "(none)" }
+                break
+            }
         }
-        return best to detail
+
+        return best to details
     }
 
-    fun close() { try { send("quit") } catch (_: Exception) {}; process.destroy() }
+    fun stop() {
+        try {
+            send("quit")
+        } catch (_: Exception) {
+        }
+
+        process.destroy()
+    }
 }
 
 private class ChessBoard(context: android.content.Context) : View(context) {
-    var fen: String = START_FEN
-        set(value) { field = value; invalidate() }
-    var bestMove: String? = null
-        set(value) { field = value; invalidate() }
+
+    var position = START_FEN
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    var best: String? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val pieces = mapOf('K' to "♔", 'Q' to "♕", 'R' to "♖", 'B' to "♗", 'N' to "♘", 'P' to "♙", 'k' to "♚", 'q' to "♛", 'r' to "♜", 'b' to "♝", 'n' to "♞", 'p' to "♟")
+
+    private val pieces = mapOf(
+        'K' to "♔",
+        'Q' to "♕",
+        'R' to "♖",
+        'B' to "♗",
+        'N' to "♘",
+        'P' to "♙",
+        'k' to "♚",
+        'q' to "♛",
+        'r' to "♜",
+        'b' to "♝",
+        'n' to "♞",
+        'p' to "♟"
+    )
 
     override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+
         val size = minOf(width.toFloat(), height.toFloat())
-        val left = (width - size) / 2f; val top = (height - size) / 2f; val cell = size / 8f
-        val rows = fen.substringBefore(' ').split('/')
+        val x0 = (width - size) / 2f
+        val y0 = (height - size) / 2f
+        val cell = size / 8f
+
+        val rows = position.substringBefore(' ').split('/')
+
         for (r in 0..7) {
-            var f = 0
+            var file = 0
+
             for (ch in rows.getOrElse(r) { "" }) {
-                if (ch.isDigit()) { f += ch.digitToInt(); continue }
-                drawSquare(canvas, left + f * cell, top + r * cell, cell, r, f)
-                paint.color = if (ch.isUpperCase()) Color.WHITE else Color.BLACK
-                paint.textAlign = Paint.Align.CENTER; paint.textSize = cell * .72f
-                canvas.drawText(pieces[ch] ?: "", left + (f + .5f) * cell, top + (r + .76f) * cell, paint)
-                f++
+                if (ch.isDigit()) {
+                    val count = ch.digitToInt()
+
+                    repeat(count) {
+                        drawSquare(canvas, x0, y0, cell, r, file)
+                        file++
+                    }
+                } else {
+                    drawSquare(canvas, x0, y0, cell, r, file)
+
+                    paint.color =
+                        if (ch.isUpperCase()) Color.WHITE else Color.BLACK
+
+                    paint.textSize = cell * 0.72f
+                    paint.textAlign = Paint.Align.CENTER
+
+                    canvas.drawText(
+                        pieces[ch] ?: "",
+                        x0 + (file + 0.5f) * cell,
+                        y0 + (r + 0.76f) * cell,
+                        paint
+                    )
+
+                    file++
+                }
             }
-            while (f < 8) { drawSquare(canvas, left + f * cell, top + r * cell, cell, r, f); f++ }
         }
-        val move = bestMove
-        if (move != null && move.length >= 4) {
-            val from = square(move.substring(0, 2)); val to = square(move.substring(2, 4))
-            if (from != null && to != null) {
-                val sx = left + (from.second + .5f) * cell; val sy = top + (from.first + .5f) * cell
-                val ex = left + (to.second + .5f) * cell; val ey = top + (to.first + .5f) * cell
-                paint.color = Color.rgb(25, 165, 65); paint.strokeWidth = cell * .09f; paint.strokeCap = Paint.Cap.ROUND
-                canvas.drawLine(sx, sy, ex, ey, paint)
-            }
-        }
+
+        drawBestMove(canvas, x0, y0, cell)
     }
 
-    private fun square(s: String): Pair<Int, Int>? {
-        if (s.length != 2 || s[0] !in 'a'..'h' || s[1] !in '1'..'8') return null
-        return (8 - s[1].digitToInt()) to (s[0] - 'a')
+    private fun drawSquare(
+        canvas: Canvas,
+        x0: Float,
+        y0: Float,
+        cell: Float,
+        row: Int,
+        file: Int
+    ) {
+        paint.color =
+            if ((row + file) % 2 == 0)
+                Color.rgb(240, 217, 181)
+            else
+                Color.rgb(181, 136, 99)
+
+        canvas.drawRect(
+            x0 + file * cell,
+            y0 + row * cell,
+            x0 + (file + 1) * cell,
+            y0 + (row + 1) * cell,
+            paint
+        )
     }
-    private fun drawSquare(c: Canvas, x: Float, y: Float, size: Float, row: Int, file: Int) {
-        paint.color = if ((row + file) % 2 == 0) Color.rgb(240, 217, 181) else Color.rgb(181, 136, 99)
-        c.drawRect(x, y, x + size, y + size, paint)
+
+    private fun drawBestMove(
+        canvas: Canvas,
+        x0: Float,
+        y0: Float,
+        cell: Float
+    ) {
+        val move = best ?: return
+
+        if (move.length < 4) return
+
+        val start = square(move.substring(0, 2)) ?: return
+        val end = square(move.substring(2, 4)) ?: return
+
+        val sx = x0 + (start.second + 0.5f) * cell
+        val sy = y0 + (start.first + 0.5f) * cell
+
+        val ex = x0 + (end.second + 0.5f) * cell
+        val ey = y0 + (end.first + 0.5f) * cell
+
+        paint.color = Color.rgb(20, 160, 65)
+        paint.strokeWidth = cell * 0.09f
+        paint.strokeCap = Paint.Cap.ROUND
+
+        canvas.drawLine(sx, sy, ex, ey, paint)
+
+        val angle = kotlin.math.atan2(
+            (ey - sy).toDouble(),
+            (ex - sx).toDouble()
+        )
+
+        val arrowLength = cell * 0.28f
+        val spread = Math.toRadians(30.0)
+
+        val x1 = ex - arrowLength * kotlin.math.cos(angle - spread).toFloat()
+        val y1 = ey - arrowLength * kotlin.math.sin(angle - spread).toFloat()
+
+        val x2 = ex - arrowLength * kotlin.math.cos(angle + spread).toFloat()
+        val y2 = ey - arrowLength * kotlin.math.sin(angle + spread).toFloat()
+
+        canvas.drawLine(ex, ey, x1, y1, paint)
+        canvas.drawLine(ex, ey, x2, y2, paint)
+    }
+
+    private fun square(value: String): Pair<Int, Int>? {
+        if (
+            value.length != 2 ||
+            value[0] !in 'a'..'h' ||
+            value[1] !in '1'..'8'
+        ) return null
+
+        return Pair(
+            8 - value[1].digitToInt(),
+            value[0] - 'a'
+        )
     }
 }
